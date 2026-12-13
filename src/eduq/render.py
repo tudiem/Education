@@ -68,6 +68,13 @@ def question_html(content: dict, asset_url, label: str | None = None) -> str:
     return out
 
 
+def answer_html(answer: dict | None, asset_url=lambda sha: sha, label: str | None = "Đáp án:") -> str:
+    """HTML đáp án (rỗng nếu chưa có). Nhãn chèn đầu đoạn đầu tiên."""
+    if not answer or not answer.get("blocks"):
+        return ""
+    return question_html({"stem": answer["blocks"]}, asset_url, label=label)
+
+
 PAGE_CSS = """
 body{font:16px/1.6 "Times New Roman","Liberation Serif",serif;color:#111}
 .hd{font:12px sans-serif;color:#555;margin-bottom:4px}.hd b{color:#06c}
@@ -77,6 +84,7 @@ img.fallback{height:1.4em;vertical-align:middle}
 span.pic.crop{display:block;position:relative;overflow:hidden;margin:6px 0;max-width:100%}
 span.pic.crop img{position:absolute;max-width:none;margin:0}span.pic.float{float:right;margin:0 0 8px 16px}
 span.review{background:#fdd}span.no{font-weight:bold;color:#0070c0}
+.ans{margin:2px 0 6px 12px;padding-left:8px;border-left:3px solid #7bb26a}.ans .no{color:#2e7d32}.noans{color:#999;font-style:italic}
 p{margin:4px 0}table{border-collapse:collapse}td{padding:2px 12px}
 """
 

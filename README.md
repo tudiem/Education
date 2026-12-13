@@ -40,6 +40,19 @@ Dữ liệu ở `./data` (SQLite + tài sản theo SHA-256); đổi bằng `--da
   **PDF `libreoffice`**: chuyển từ .docx, công thức hiện bằng ảnh preview gốc của MathType.
 - Chạy Chrome dưới root sẽ tự thêm `--no-sandbox`; đặt `EDUQ_CHROME=/đường/dẫn` nếu Chrome không nằm trong PATH.
 
+## Đáp án
+File Word mẫu không có đáp án, nên đáp án được nhập riêng (công thức gõ trong `$...$`, xuống dòng = đoạn mới, `\$` = ký hiệu đô la):
+```bash
+eduq answer C0000005 --text 'a) $\frac{1}{3}$'      # hoặc --file dapan.txt, --clear để xóa
+eduq answer-template --exam "ĐỀ SỐ 1" --out answers.csv   # tạo CSV (code, exam, number, type, answer) mở được bằng Excel
+eduq answer-import answers.csv                      # nhập hàng loạt; ô trống = giữ nguyên (thêm --clear-empty để xóa)
+eduq export --exam "ĐỀ SỐ 1" --answers inline       # đáp án ngay dưới mỗi câu; --answers end = phần "ĐÁP ÁN" cuối đề
+```
+- Công thức trong đáp án được KaTeX kiểm tra trước khi lưu; câu lỗi bị từ chối kèm lý do, các câu khác vẫn lưu.
+- Câu trắc nghiệm có đáp án chỉ là một chữ A–D thì được lưu thêm trường `choice`.
+- Xuất .docx: công thức trong đáp án là công thức Word (OMML) sinh bằng pandoc; công thức câu hỏi vẫn là MathType gốc.
+- Câu chưa có đáp án vẫn xuất được và được liệt kê trong cảnh báo.
+
 ## Quy ước file Word
 Câu hỏi = đoạn đánh số tự động (vd. "Câu 1:") hoặc bắt đầu bằng "Câu N." / "Bài N:". Dòng "ĐỀ SỐ n" mở một đề,
 "I. …/II. …" là phần. Dòng "A. … B. … C. … D. …" (một hoặc nhiều dòng) được tách thành phương án.

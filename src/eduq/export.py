@@ -63,6 +63,9 @@ DEFAULT_SECT = f"""<w:sectPr xmlns:w="{W_NS}"><w:pgSz w:w="11906" w:h="16838"/>
 <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>"""
 
 
+ANSWER_MODES = ("none", "inline", "end")
+
+
 class ExportError(Exception):
     pass
 
@@ -245,6 +248,79 @@ def _add_question_numbering(tpl: Template) -> int:
     return new_num
 
 
+# ------------------------------------------------------------------ đáp án trong .docx
+
+
+def latex_to_omml(latexes: list[str]) -> dict[str, etree._Element | None]:
+    """LaTeX → công thức gốc của Word (OMML) qua pandoc, gọi 1 lần cho cả lô. Không chuyển được → None."""
+    uniq = list(dict.fromkeys(latexes))
+    out: dict[str, etree._Element | None] = {lx: None for lx in uniq}
+    ok = [lx for lx in uniq if lx.strip() and "$" not in lx and "\n" not in lx]
+    if not ok or not shutil.which("pandoc"):
+        return out
+    md = "\n\n".join(f"${lx.strip()}$" for lx in ok)
+    with tempfile.TemporaryDirectory() as td:
+        target = Path(td) / "m.docx"
+        r = subprocess.run(["pandoc", "-f", "markdown+tex_math_dollars", "-t", "docx", "-o", str(target)],
+                           input=md, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not target.exists():
+            return out
+        with zipfile.ZipFile(target) as z:
+            root = etree.fromstring(z.read("word/document.xml"), PARSER)
+    paras = list(root.iter(q("w", "p")))
+    if len(paras) != len(ok):
+        return out
+    for lx, para in zip(ok, paras):
+        oms = list(para.iter(q("m", "oMath")))
+        if len(oms) == 1:
+            out[lx] = oms[0]
+    return out
+
+
+def _run(text: str, marks: dict | None = None, *, bold=False, color: str | None = None, italic=False):
+    r = etree.Element(q("w", "r"))
+    marks = marks or {}
+    if bold or italic or color or marks:
+        rpr = etree.SubElement(r, q("w", "rPr"))
+        if bold or marks.get("b"):
+            etree.SubElement(rpr, q("w", "b"))
+        if italic or marks.get("i"):
+            etree.SubElement(rpr, q("w", "i"))
+        if color:
+            etree.SubElement(rpr, q("w", "color")).set(q("w", "val"), color)
+        if marks.get("u"):
+            etree.SubElement(rpr, q("w", "u")).set(q("w", "val"), "single")
+        if marks.get("sup") or marks.get("sub"):
+            etree.SubElement(rpr, q("w", "vertAlign")).set(q("w", "val"), "superscript" if marks.get("sup") else "subscript")
+    t = etree.SubElement(r, q("w", "t"))
+    t.text = text
+    t.set(XML_SPACE, "preserve")
+    return r
+
+
+def _answer_paragraphs(answer: dict | None, label: str, omml: dict, color: str = "2E7D32") -> list[etree._Element]:
+    """Đáp án → các đoạn w:p (chữ + công thức OMML). answer=None → một dòng "(chưa có đáp án)"."""
+    blocks = (answer or {}).get("blocks") or [{"inlines": [{"type": "text", "text": "(chưa có đáp án)", "marks": {"i": True}}]}]
+    paras = []
+    for i, b in enumerate(blocks):
+        p = etree.Element(q("w", "p"))
+        ppr = etree.SubElement(p, q("w", "pPr"))
+        ind = etree.SubElement(ppr, q("w", "ind"))
+        ind.set(q("w", "left"), "284")
+        if i == 0:
+            p.append(_run(label + " ", bold=True, color=color))
+        for n in b.get("inlines", []):
+            if n["type"] == "text":
+                p.append(_run(n["text"], n.get("marks")))
+            elif n["type"] == "br":
+                etree.SubElement(etree.SubElement(p, q("w", "r")), q("w", "br"))
+            elif n["type"] == "math" and n.get("latex"):
+                el = omml.get(n["latex"])
+                p.append(copy.deepcopy(el) if el is not None else _run(n["latex"]))
+        paras.append(p)
+    return paras
+
+
 # ------------------------------------------------------------------ dựng gói .docx
 
 
@@ -360,12 +436,24 @@ def _remap_rels(els, raw_rels: dict, out: _Out, store: AssetStore, code: str, wa
 
 
 def export_docx(questions: list[Question], tpl: Template, store: AssetStore, out_path: str | Path,
-                title: str | None = None, paper: str = "a4") -> ExportResult:
+                title: str | None = None, paper: str = "a4", answers: str = "none") -> ExportResult:
     if not questions:
         raise ExportError("Không có câu hỏi để xuất")
+    if answers not in ANSWER_MODES:
+        raise ExportError(f"Chế độ đáp án không hợp lệ: {answers}")
     out = _Out()
     warnings: list[str] = []
     num_id = _add_question_numbering(tpl)
+    omml: dict = {}
+    if answers != "none":
+        omml = latex_to_omml([lx for qu in questions for b in ((qu.answer or {}).get("blocks") or [])
+                              for n in b["inlines"] if n["type"] == "math" and n.get("latex") for lx in [n["latex"]]])
+        failed = [lx for lx, el in omml.items() if el is None]
+        if failed:
+            warnings.append(f"{len(failed)} công thức đáp án không đổi được sang công thức Word, hiện dạng LaTeX thô")
+        missing = [qu.code for qu in questions if not qu.answer]
+        if missing:
+            warnings.append(f"{len(missing)} câu chưa có đáp án: {', '.join(missing[:5])}{'…' if len(missing) > 5 else ''}")
 
     doc = etree.Element(q("w", "document"), attrib=dict(tpl.root_attrib), nsmap=dict(tpl.root_nsmap))
     body = etree.SubElement(doc, q("w", "body"))
@@ -393,6 +481,19 @@ def export_docx(questions: list[Question], tpl: Template, store: AssetStore, out
         _remap_rels(els, qu.raw_rels, out, store, qu.code, warnings)
         for el in els:
             body.append(el)
+        if answers == "inline" and qu.answer:
+            for para in _answer_paragraphs(qu.answer, "Đáp án:", omml):
+                body.append(para)
+
+    if answers == "end":
+        hp = etree.SubElement(body, q("w", "p"))
+        hppr = etree.SubElement(hp, q("w", "pPr"))
+        etree.SubElement(hppr, q("w", "spacing")).set(q("w", "before"), "360")
+        etree.SubElement(hppr, q("w", "jc")).set(q("w", "val"), "center")
+        hp.append(_run("ĐÁP ÁN", bold=True))
+        for i, qu in enumerate(questions, 1):
+            for para in _answer_paragraphs(qu.answer, f"Câu {i}:", omml, color="0070C0"):
+                body.append(para)
 
     for i, d in enumerate(body.iter("{%s}docPr" % NS["wp"]), 1):  # id hình phải duy nhất toàn tài liệu
         d.set("id", str(i))
@@ -535,15 +636,24 @@ PRINT_CSS = (
 )
 
 
-def _exam_html(questions: list[Question], asset_url, title: str | None, page_in: tuple[float, float]) -> str:
+def _exam_html(questions: list[Question], asset_url, title: str | None, page_in: tuple[float, float],
+               answers: str = "none") -> str:
     parts = [f"<h1>{render.escape(title)}</h1>"] if title else []
     for i, qu in enumerate(questions, 1):
-        parts.append(f'<div class="q">{render.question_html(qu.content, asset_url, label=f"Câu {i}:")}</div>')
+        ans = render.answer_html(qu.answer, asset_url) if answers == "inline" else ""
+        parts.append(f'<div class="q">{render.question_html(qu.content, asset_url, label=f"Câu {i}:")}'
+                     f'{f"<div class=ans>{ans}</div>" if ans else ""}</div>')
+    if answers == "end":
+        parts.append('<h1 style="margin-top:18px;break-before:auto">ĐÁP ÁN</h1>')
+        for i, qu in enumerate(questions, 1):
+            ans = render.answer_html(qu.answer, asset_url, label=f"Câu {i}:")
+            parts.append(f'<div class="q">{ans or f"<p><span class=no>Câu {i}:</span> <span class=noans>(chưa có đáp án)</span></p>"}</div>')
     css = f"@page{{size:{page_in[0]:.3f}in {page_in[1]:.3f}in;margin:16mm 15mm}}" + PRINT_CSS
     return render.page_html("\n".join(parts), title=title or "Đề", extra_css=css)
 
 
-def _pdf_chrome(questions, session, store, out_path: Path, title: str | None, page_in: tuple[float, float]) -> None:
+def _pdf_chrome(questions, session, store, out_path: Path, title: str | None, page_in: tuple[float, float],
+                answers: str = "none") -> None:
     chrome = _chrome_binary()
     kdist = TOOLS_DIR / "node_modules" / "katex" / "dist"
     if not chrome or not kdist.is_dir():
@@ -559,7 +669,7 @@ def _pdf_chrome(questions, session, store, out_path: Path, title: str | None, pa
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         shutil.copytree(kdist, td / "katex")
-        (td / "index.html").write_text(_exam_html(questions, asset_url, title, page_in), encoding="utf-8")
+        (td / "index.html").write_text(_exam_html(questions, asset_url, title, page_in, answers), encoding="utf-8")
         cmd = [chrome, "--headless", "--disable-gpu", "--no-pdf-header-footer", "--virtual-time-budget=15000",
                f"--user-data-dir={td / 'profile'}", f"--print-to-pdf={td / 'out.pdf'}"]
         if hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -586,7 +696,7 @@ def _pdf_libreoffice(docx_path: Path, out_path: Path) -> None:
 
 
 def export_pdf(questions: list[Question], session, store: AssetStore, out_path: str | Path,
-               title: str | None = None, engine: str = "auto", paper: str = "a4") -> ExportResult:
+               title: str | None = None, engine: str = "auto", paper: str = "a4", answers: str = "none") -> ExportResult:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     avail = pdf_engines()
@@ -599,14 +709,18 @@ def export_pdf(questions: list[Question], session, store: AssetStore, out_path: 
         tpl, w = template_for(session, store, questions)
         warnings += w
         wt, ht = _apply_paper(copy.deepcopy(tpl.sect_pr), paper)
-        _pdf_chrome(questions, session, store, out_path, title, (wt / 1440, ht / 1440))
+        _pdf_chrome(questions, session, store, out_path, title, (wt / 1440, ht / 1440), answers)
+        if answers != "none":
+            missing = [qu.code for qu in questions if not qu.answer]
+            if missing:
+                warnings.append(f"{len(missing)} câu chưa có đáp án: {', '.join(missing[:5])}{'…' if len(missing) > 5 else ''}")
         for qu in questions:
             if qu.status != "ok":
                 warnings.append(f"{qu.code}: cần review ({'; '.join(qu.issues) or qu.status}); xem `eduq list --status needs_review`")
     elif engine == "libreoffice":
         with tempfile.TemporaryDirectory() as td:
             tpl, w = template_for(session, store, questions)
-            res = export_docx(questions, tpl, store, Path(td) / out_path.with_suffix(".docx").name, title, paper)
+            res = export_docx(questions, tpl, store, Path(td) / out_path.with_suffix(".docx").name, title, paper, answers)
             warnings += w + res.warnings
             _pdf_libreoffice(res.path, out_path)
     else:

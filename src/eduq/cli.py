@@ -10,8 +10,10 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+import csv
+
 from . import export as exp
-from . import render
+from . import render, richtext
 from .assets import AssetStore
 from .db import Question, Topic, open_db
 from .importer import AlreadyImported, import_docx
@@ -68,7 +70,8 @@ def cmd_show(args) -> int:
             return 1
         print(json.dumps(
             {"code": q.code, "exam": q.exam, "section": q.section, "number": q.number, "type": q.qtype,
-             "points": q.points, "status": q.status, "issues": q.issues, "content": q.content},
+             "points": q.points, "status": q.status, "issues": q.issues, "content": q.content,
+             "answer": (q.answer or {}).get("source_text")},
             ensure_ascii=False, indent=2,
         ))
     return 0
@@ -110,6 +113,70 @@ def cmd_preview(args) -> int:
     return 0
 
 
+def cmd_answer(args) -> int:
+    Session, _ = _env(args)
+    if args.file:
+        text = Path(args.file).read_text(encoding="utf-8")
+    elif args.text is not None:
+        text = args.text
+    elif args.clear:
+        text = ""
+    else:
+        print("Cần --text, --file hoặc --clear", file=sys.stderr)
+        return 1
+    with Session() as s, s.begin():
+        res = richtext.set_answers(s, {args.code: text})
+    if res[args.code]:
+        print(f"Lỗi: {res[args.code]}", file=sys.stderr)
+        return 1
+    print(f"Đã {'xóa' if not text.strip() else 'lưu'} đáp án cho {args.code}")
+    return 0
+
+
+def _sniff(path: Path):
+    import io
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        raw = f.read()
+    head = raw.splitlines()[0] if raw else ""
+    delim = max((";", "\t", ","), key=head.count)
+    return csv.reader(io.StringIO(raw, newline=""), delimiter=delim)  # giữ xuống dòng trong ô có dấu ngoặc kép
+
+
+def cmd_answer_template(args) -> int:
+    Session, _ = _env(args)
+    with Session() as s:
+        qs = exp.select_questions(s, codes=exp.parse_codes(args.codes) if args.codes else None, exam=args.exam, topic=args.topic)
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", encoding="utf-8-sig", newline="") as f:  # utf-8-sig để Excel mở đúng tiếng Việt
+            w = csv.writer(f)
+            w.writerow(["code", "exam", "number", "type", "answer"])
+            for q in qs:
+                w.writerow([q.code, q.exam or "", q.number, q.qtype, (q.answer or {}).get("source_text", "")])
+    print(f"Đã tạo {out} ({len(qs)} câu). Điền cột answer (công thức trong $...$), rồi chạy: eduq answer-import {out}")
+    return 0
+
+
+def cmd_answer_import(args) -> int:
+    Session, _ = _env(args)
+    rows = list(_sniff(Path(args.file)))
+    if not rows or [c.strip().lower() for c in rows[0][:1]] != ["code"] or len(rows[0]) < 2:
+        print("Lỗi: dòng đầu cần có cột code và answer (dùng file từ `eduq answer-template`)", file=sys.stderr)
+        return 1
+    head = [c.strip().lower() for c in rows[0]]
+    ia = head.index("answer") if "answer" in head else len(head) - 1
+    mapping = {r[0].strip().upper(): (r[ia] if ia < len(r) else "") for r in rows[1:] if r and r[0].strip()}
+    if not args.clear_empty:  # mặc định: ô trống = giữ nguyên đáp án hiện có
+        mapping = {k: v for k, v in mapping.items() if v.strip()}
+    with Session() as s, s.begin():
+        res = richtext.set_answers(s, mapping)
+    bad = {k: v for k, v in res.items() if v}
+    print(f"Đã lưu {len(res) - len(bad)}/{len(res)} đáp án")
+    for k, v in list(bad.items())[:20]:
+        print(f"  ! {k}: {v}")
+    return 1 if bad else 0
+
+
 def cmd_export(args) -> int:
     Session, store = _env(args)
     try:
@@ -125,11 +192,11 @@ def cmd_export(args) -> int:
             results = []
             if "docx" in fmts:
                 tpl, w = exp.template_for(s, store, qs)
-                r = exp.export_docx(qs, tpl, store, out / f"{args.name}.docx", title, args.paper)
+                r = exp.export_docx(qs, tpl, store, out / f"{args.name}.docx", title, args.paper, args.answers)
                 r.warnings = w + r.warnings
                 results.append(r)
             if "pdf" in fmts:
-                results.append(exp.export_pdf(qs, s, store, out / f"{args.name}.pdf", title, args.pdf_engine, args.paper))
+                results.append(exp.export_pdf(qs, s, store, out / f"{args.name}.pdf", title, args.pdf_engine, args.paper, args.answers))
     except exp.ExportError as e:
         print(f"Lỗi: {e}", file=sys.stderr)
         return 1
@@ -160,6 +227,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default="preview")
     p.add_argument("--exam", help='lọc theo đề, vd. "ĐỀ SỐ 1"')
     p.set_defaults(fn=cmd_preview)
+    p = sub.add_parser("answer", help="nhập/xóa đáp án một câu (công thức trong $...$)")
+    p.add_argument("code")
+    p.add_argument("--text")
+    p.add_argument("--file", help="đọc đáp án từ file .txt (UTF-8)")
+    p.add_argument("--clear", action="store_true")
+    p.set_defaults(fn=cmd_answer)
+    p = sub.add_parser("answer-template", help="xuất file CSV để điền đáp án hàng loạt")
+    p.add_argument("--codes")
+    p.add_argument("--exam")
+    p.add_argument("--topic")
+    p.add_argument("--out", default="answers.csv")
+    p.set_defaults(fn=cmd_answer_template)
+    p = sub.add_parser("answer-import", help="nhập đáp án hàng loạt từ CSV (cột code, answer)")
+    p.add_argument("file")
+    p.add_argument("--clear-empty", action="store_true", help="ô answer trống = xóa đáp án hiện có")
+    p.set_defaults(fn=cmd_answer_import)
     p = sub.add_parser("export", help="xuất câu hỏi ra .docx / PDF")
     p.add_argument("--codes", help="mã hoặc khoảng, vd. C0000001,C0000005-C0000010 (giữ đúng thứ tự)")
     p.add_argument("--exam", help='lấy cả đề, vd. "ĐỀ SỐ 1"')
@@ -168,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--format", choices=["docx", "pdf", "both"], default="both")
     p.add_argument("--pdf-engine", choices=["auto", "chrome", "libreoffice"], default="auto")
     p.add_argument("--paper", choices=["a4", "source"], default="a4", help="khổ giấy: A4 (mặc định) hoặc giữ như file nguồn")
+    p.add_argument("--answers", choices=list(exp.ANSWER_MODES), default="none",
+                   help="đáp án: none (không), inline (ngay dưới mỗi câu), end (phần ĐÁP ÁN cuối đề)")
     p.add_argument("--out", default="export")
     p.add_argument("--name", default="de-thi", help="tên file (không đuôi)")
     p.set_defaults(fn=cmd_export)
