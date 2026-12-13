@@ -177,6 +177,13 @@ def cmd_answer_import(args) -> int:
     return 1 if bad else 0
 
 
+def cmd_serve(args) -> int:
+    from .web import serve
+
+    serve(args.data, args.host, args.port)
+    return 0
+
+
 def cmd_export(args) -> int:
     Session, store = _env(args)
     try:
@@ -243,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file")
     p.add_argument("--clear-empty", action="store_true", help="ô answer trống = xóa đáp án hiện có")
     p.set_defaults(fn=cmd_answer_import)
+    p = sub.add_parser("serve", help="mở giao diện web")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("export", help="xuất câu hỏi ra .docx / PDF")
     p.add_argument("--codes", help="mã hoặc khoảng, vd. C0000001,C0000005-C0000010 (giữ đúng thứ tự)")
     p.add_argument("--exam", help='lấy cả đề, vd. "ĐỀ SỐ 1"')

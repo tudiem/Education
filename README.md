@@ -32,6 +32,17 @@ Dữ liệu ở `./data` (SQLite + tài sản theo SHA-256); đổi bằng `--da
    không khớp → `needs_review`, vẫn giữ OLE + ảnh WMF gốc.
 4. Bảng sửa ký hiệu: MathType xuất `°` thành `\circ` → sửa thành `^{\circ}`; `\prime` → `'`.
 
+## Giao diện web
+```bash
+eduq serve            # mở http://localhost:8000 (dữ liệu ở ./data; đổi bằng --data DIR, --port N)
+```
+Nhập file Word (kèm báo cáo), duyệt theo chủ đề/đề, lọc theo trạng thái hoặc "chưa có đáp án", xem công thức bằng KaTeX,
+trang **Cần kiểm tra** (câu bị gắn cờ), soạn đáp án có xem trước công thức, tick chọn câu → xuất .docx/PDF (tiêu đề, khổ giấy, kiểu đáp án).
+- Không có đăng nhập nên mặc định chỉ nghe ở `127.0.0.1`. Có chặn Host lạ (DNS rebinding) và POST từ trang web khác (kiểm tra Origin).
+  Nếu dùng `--host 0.0.0.0` cho cả mạng nội bộ, hãy chắc chắn mạng đó đáng tin hoặc đặt sau reverse proxy có xác thực.
+- File tải lên: chỉ `.docx`, tối đa 50 MB, lưu bằng tên tạm; file xuất để trong `data/exports/` và tự xóa sau khoảng 1 giờ.
+- Chưa có: sửa LaTeX công thức trên web, xóa câu, đăng nhập nhiều người dùng.
+
 ## Xuất .docx / PDF
 - **.docx**: ghép lại OOXML thô của từng câu nên công thức MathType vẫn là đối tượng OLE như file gốc (sửa được bằng MathType),
   hình giữ nguyên. Style/đánh số lấy từ file nguồn; đánh số lại "Câu 1, 2, …" liền mạch kể cả khi ghép câu từ nhiều file/đề.
